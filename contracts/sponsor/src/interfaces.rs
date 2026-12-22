@@ -12,6 +12,9 @@ pub trait RegistryInterface {
     /// The country a clinic is registered in, as an ISO 3166-1 alpha-2
     /// code. Empty when the clinic is not registered.
     fn get_provider_country(env: Env, provider_addr: Address) -> String;
+
+    /// Whether a service category exists and is active in the catalogue.
+    fn is_category_active(env: Env, code: u32) -> bool;
 }
 
 /// The slice of `sci-voucher` this contract depends on.

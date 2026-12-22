@@ -103,7 +103,10 @@ pub struct ServiceItem {
 | --- | --- | --- | --- | --- |
 | `initialize` | `admin: Address` | `()` | once | `AlreadyInitialized` |
 | `register_provider` | `owner, name, country` | `()` | `owner` | `EmptyName`, `InvalidCountry`, `ProviderExists` |
+| `update_provider_category` | `provider_addr, category` | `()` | `provider_addr` | `ProviderNotFound` |
 | `set_provider_status` | `caller, provider_addr, status` | `()` | `caller` | `NotAuthorized`, `ProviderNotFound` |
+| `set_verification_evidence` | `admin, provider_addr, evidence_hash` | `()` | `admin` | `NotAuthorized`, `ProviderNotFound` |
+| `retire` | `owner, reason_code` | `()` | `owner` | `NotAuthorized`, `ProviderNotFound` |
 | `upsert_service` | `provider_addr, code, label, price` | `()` | `provider_addr` | `InvalidPrice`, `EmptyName`, `ProviderNotActive`, `PriceIncreaseNeedsNotice` |
 | `schedule_service_price` | `provider_addr, code, price, effective_at` | `()` | `provider_addr` | `InvalidPrice`, `ProviderNotActive`, `ServiceNotFound`, `PriceNoticeTooShort` |
 | `remove_service` | `provider_addr, code` | `()` | `provider_addr` | `ServiceNotFound` |
@@ -113,6 +116,8 @@ pub struct ServiceItem {
 | `remove_attester` | `admin, attester` | `()` | `admin` | `NotAuthorized` |
 | `add_verifier` | `admin, verifier` | `()` | `admin` | `NotAuthorized` |
 | `remove_verifier` | `admin, verifier` | `()` | `admin` | `NotAuthorized` |
+| `delegate_operator` | `provider, operator` | `()` | `provider` | `InvalidOperator` |
+| `revoke_operator` | `provider` | `()` | `provider` | `NotAuthorized` |
 | `propose_admin` | `admin, new_admin` | `()` | `admin` | `NotAuthorized` |
 | `accept_admin` | `new_admin` | `()` | `new_admin` | `NoPendingAdmin`, `NotAuthorized` |
 | `get_pending_admin` | — | `Option<Address>` | view | — |
@@ -131,8 +136,13 @@ pub struct ServiceItem {
 | `get_capacity` | `provider_addr` | `u32` | view | — |
 | `is_verifier` | `addr` | `bool` | view | — |
 | `get_admin` | — | `Address` | view | `NotInitialized` |
+| `get_operator` | `provider_addr` | `Option<Address>` | view | — |
+| `is_operator` | `provider_addr, operator` | `bool` | view | — |
 | `version` | — | `String` | view | — |
 
+### Delegated operators
+
+A provider may delegate one secondary address with `delegate_operator(provider, operator)`; the provider owner signs the delegation, the operator must differ from the provider (`InvalidOperator`), and setting a new operator replaces the old one. The delegated operator can then call the voucher contract's provider actions (`claim`, `claim_with_proof`, `release_claim`, `decline`, `respond_to_dispute`) and `attest` on the provider's behalf. The delegation is recorded on-chain, readable with `get_operator` / `is_operator`, and revoked with `revoke_operator(provider)`. It emits `operator_delegated` and `operator_revoked`.
 
 ### Service categories
 
@@ -148,6 +158,8 @@ Provider-chosen service codes are free-form `u32`s, so the same code can mean di
 When the gate is on, `upsert_service` rejects a **new** service whose code is unknown (`UnknownCategory`) or deprecated (`CategoryDeprecated`). Services listed before the gate was enabled, and price updates on them, are unaffected.
 
 Seeded categories (`scripts/seed.sh`): 1 Consultation, 2 Laboratory, 3 Imaging, 4 Medication, 5 Procedure, 6 Dental, 7 Vision. They are intentionally coarse and never name a condition or test result; see [privacy](../protocol/privacy.md).
+
+A delegated operator is also allowed to claim and attest on the clinic's behalf; see [Delegated operators](#delegated-operators).
 
 `get_service_price` returns `0` when the service is absent or inactive. It exists so `voucher` can validate pricing over an interface of primitives only, without the two contracts sharing types.
 
@@ -204,7 +216,10 @@ Every public function, with the exact signer it demands — no signature that is
 | `set_registration_deposit` | `admin` |
 | `registration_deposit` | none (view) |
 | `register_provider` | `owner` |
+| `update_provider_category` | `provider_addr` |
 | `set_provider_status` | `caller` |
+| `set_verification_evidence` | `admin` |
+| `retire` | `owner` |
 | `upsert_service` | `provider_addr` |
 | `schedule_service_price` | `provider_addr` |
 | `remove_service` | `provider_addr` |
@@ -257,6 +272,13 @@ A signer is not the same as a role: `admin` must be the stored admin **and** sig
 | 15 | `LargePriceJumpNeedsConfirmation` |
 | 16 | `MissingReasonCode` |
 | 17 | `ValueTooLong` |
+| 18 | `InvalidDepositAmount` |
+| 19 | `TokenTransferFailed` |
+| 20 | `TokenAmountMismatch` |
+| 21 | `InvalidOperator` |
+| 90 | `UnknownCategory` |
+| 91 | `CategoryDeprecated` |
+| 92 | `CategoryExists` |
 
 ### Events
 
@@ -331,9 +353,11 @@ pub struct Exposure {            // a clinic's open vouchers
 | `reduce_amount` | `funder, voucher_id, new_amount` | `()` | `funder` |
 | `redirect` | `funder, voucher_id, new_provider` | `()` | `funder` |
 | `reassign` | `funder, voucher_id, new_ref` | `()` | `funder` |
-| `claim` | `provider, voucher_id` | `()` | `provider` |
-| `claim_with_proof` | `provider, voucher_id, secret: Bytes` | `()` | `provider` |
-| `decline` | `provider, voucher_id, reason_code` | `()` | `provider` |
+| `transfer_voucher` / `transfer_beneficiary` | `funder, voucher_id, new_beneficiary_ref: BytesN<32>` | `()` | `funder` |
+| `claim` | `provider, voucher_id` | `()` | `provider` (or delegated operator) |
+| `claim_with_proof` | `provider, voucher_id, secret: Bytes` | `()` | `provider` (or delegated operator) |
+| `release_claim` | `provider, voucher_id` | `()` | `provider` (or delegated operator) |
+| `decline` | `provider, voucher_id, reason_code` | `()` | `provider` (or delegated operator) |
 | `attest` | `attester, voucher_id` | `()` | `attester` |
 | `dispute` | `funder, voucher_id, reason_code` | `()` | `funder` |
 | `respond_to_dispute` | `provider, voucher_id, response_code` | `()` | `provider` |
@@ -344,6 +368,8 @@ pub struct Exposure {            // a clinic's open vouchers
 | `set_attestation_cap` | `admin, cap: u32` | `()` | `admin` |
 | `set_dispute_window_bounds` | `admin, min: u64, max: u64` | `()` | `admin` |
 | `set_max_escrow_per_provider` | `admin, max: i128` | `()` | `admin` |
+| `set_presence_threshold` | `admin, threshold: i128` | `()` | `admin` |
+| `set_transfer_enabled` | `admin, enabled: bool` | `()` | `admin` |
 | `schedule_max_amount` | `admin, max_amount: i128, effective_at: u64` | `()` | `admin` |
 | `activate_max_amount` | — | `()` | **none** |
 | `propose_admin` | `admin, new_admin` | `()` | `admin` |
@@ -360,6 +386,7 @@ pub struct Exposure {            // a clinic's open vouchers
 | `attestations_left` | `attester` | `u32` | view |
 | `get_pending_admin` | — | `Option<Address>` | view |
 | `get_pending_max_amount` | — | `Option<(i128, u64)>` | view |
+| `get_transfer_enabled` | — | `bool` | view |
 | `get_config` | — | `Config` | view |
 | `next_voucher_id` | — | `u64` | view |
 | `quote` | `amount` | `(i128, i128)` | view |
@@ -500,7 +527,20 @@ rejects the voucher's own provider even if it holds that role.
 |  |  | 29 | `InvalidPresenceProof` |
 |  |  | 30 | `NoPresenceCommitment` |
 |  |  | 31 | `InvalidDisputeWindow` |
-|  |  | 35 | `AmountAboveMaxPrice` |
+|  |  | 32 | `PresenceCommitmentRequired` |
+|  |  | 33 | `InvalidPresenceThreshold` |
+|  |  | 34 | `TokenAmountMismatch` |
+|  |  | 35 | `InvalidResponseCode` |
+|  |  | 36 | `DisputeAlreadyResponded` |
+|  |  | 37 | `InvalidMaxAmount` |
+|  |  | 38 | `AmountExceedsMax` |
+|  |  | 39 | `MaxAmountNoticeTooShort` |
+|  |  | 40 | `NoPendingMaxAmount` |
+|  |  | 41 | `MaxAmountChangeNotReady` |
+|  |  | 42 | `PriceChanged` |
+|  |  | 43 | `AmountAboveMaxPrice` |
+|  |  | 44 | `SelfFunded` |
+|  |  | 45 | `TransfersDisabled` |
 
 ### Events
 
@@ -522,6 +562,11 @@ rejects the voucher's own provider even if it holds that role.
 | `attestation_cap_changed` | `admin` | `cap` |
 | `dispute_window_bounds_changed` | `admin` | `min`, `max` |
 | `escrow_cap_changed` | `admin` | `max` |
+| `presence_threshold_changed` | `admin` | `threshold` |
+| `claim_released` | `provider` | `voucher_id` |
+| `voucher_transferred` | `funder` | `voucher_id`, `old_ref`, `new_ref` |
+| `transfer_gate_changed` | `admin` | `enabled` |
+
 `admin_proposed` and `admin_changed` are shared from `sci-common`; see the [shared events](#shared-events-sci-common) table below.
 
 > The table is checked against the `#[contractevent]` structs in `contracts/voucher/src/events.rs` by `event_table_in_the_docs_matches_the_source`; adding, renaming or moving a field fails that test until the table is updated in the same change.
@@ -744,6 +789,10 @@ open and refunded ones return to the budget.
 | `eligible_countries` | ISO 3166-1 alpha-2 codes the clinic must be registered in. Empty means any country. |
 | `eligible_service_codes` | Service codes that qualify. Empty means any service. |
 
+A sponsor can also restrict matches to service categories with `set_eligible_categories(sponsor, categories)`, using the registry's category codes; `get_eligible_categories` reads the list and an empty list allows any category. When the list is non-empty, `match_voucher` requires the service code to be in the list and active in the registry's category catalogue (`is_category_active`), otherwise it fails with `ServiceNotEligible`. The setting emits `categories_set`.
+
+`get_sponsor_dashboard(sponsor)` (alias `sponsor_dashboard`) returns a `SponsorDashboard` with the sponsor's cumulative `total_matched`, current `remaining_budget`, count of unique `beneficiaries_reached`, `active_rules` and `eligible_categories`.
+
 **`match_voucher`** - caller is the sponsor. The desk is not paused; the
 sponsor has rules; the voucher exists, is `Funded`, is not expired and has not
 been matched; the sponsor did not fund it and neither did the desk (no
@@ -800,7 +849,8 @@ Every public function, with the exact signer it demands. `AUTH_MATRIX` in `contr
 | 10 | `AlreadyMatched` | 23 | `ServiceUnavailable` |
 | 11 | `SelfMatchNotAllowed` | 24 | `MatchTooSmall` |
 | 12 | `CountryNotEligible` | 25 | `MathOverflow` |
-| 13 | `ServiceNotEligible` | 26 | `NoPendingAdmin` |
+| 13 | `ServiceNotEligible` | 26 | `CapExceeded` |
+|  |  | 27 | `NoPendingAdmin` |
 
 ### Events
 
@@ -812,6 +862,7 @@ Every public function, with the exact signer it demands. `AUTH_MATRIX` in `contr
 | `match_created` | `sponsor`, `original_voucher_id` | `matched_voucher_id`, `provider`, `service_code`, `amount`, `matched_at` |
 | `match_settled` | `sponsor` | `matched_voucher_id`, `amount` |
 | `match_refunded` | `sponsor` | `matched_voucher_id`, `amount` |
+| `categories_set` | `sponsor` | `categories` |
 | `budget_withdrawn` | `sponsor` | `amount`, `available` |
 
 `admin_proposed` and `admin_changed` are shared from `sci-common`; see the [shared events](#shared-events-sci-common) table below.

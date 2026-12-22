@@ -143,6 +143,33 @@ pub enum DataKey {
     /// insertion order. Uses swap-and-pop on removal so reads stay O(1).
     CountryAt(String, u32),
     Verifier(Address),
+    /// Number of providers in a given status.
+    StatusCount(ProviderStatus),
+    /// Admin-configured registration deposit terms.
+    RegistrationDepositConfig,
+    /// Deposit held for a pending provider, with the original terms.
+    RegistrationDeposit(Address),
+    /// Address a provider has delegated to act on its behalf.
+    Operator(Address),
+    /// Contract code / schema version for migrations.
+    StorageVersion,
+}
+
+/// Keys for the admin-managed service category catalogue.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CategoryKey {
+    Gate,
+    Item(u32),
+}
+
+/// Token and destination used for refundable provider registration deposits.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegistrationDepositConfig {
+    pub token: Address,
+    pub amount: i128,
+    pub fee_account: Address,
 }
 
 #[contracterror]
@@ -165,6 +192,24 @@ pub enum RegistryError {
     /// `upsert_service` may lower a listed price at once, but a rise has to
     /// go through `schedule_service_price`.
     PriceIncreaseNeedsNotice = 13,
+    /// The requested provider status change is not one of the allowed
+    /// transitions, or would leave `Retired`.
+    InvalidTransition = 14,
+    /// A scheduled price of `MAX_PRICE_JUMP` times the current price or more
+    /// needs the explicit `confirm_large_change` flag.
+    LargePriceJumpNeedsConfirmation = 15,
+    /// `set_provider_status` was called with `reason_code` 0.
+    MissingReasonCode = 16,
+    /// A string value exceeded the maximum allowed length.
+    ValueTooLong = 17,
+    /// The registration deposit amount is negative.
+    InvalidDepositAmount = 18,
+    /// The token refused a transfer while taking or returning a deposit.
+    TokenTransferFailed = 19,
+    /// The token moved a different amount than requested.
+    TokenAmountMismatch = 20,
+    /// The delegated operator address must differ from the provider.
+    InvalidOperator = 21,
     UnknownCategory = 90,
     CategoryDeprecated = 91,
     CategoryExists = 92,

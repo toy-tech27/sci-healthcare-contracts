@@ -140,16 +140,19 @@ pub struct VerifierRemoved {
     pub verifier: Address,
 }
 
+/// A provider delegated a secondary address to act on its behalf.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AdminProposed {
+pub struct OperatorDelegated {
     #[topic]
-    pub admin: Address,
-    pub pending_admin: Address,
+    pub provider: Address,
+    pub operator: Address,
 }
 
+/// A provider revoked its delegated operator.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AdminChanged {
-    pub new_admin: Address,
+pub struct OperatorRevoked {
+    #[topic]
+    pub provider: Address,
 }

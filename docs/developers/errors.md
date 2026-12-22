@@ -44,6 +44,13 @@ Source: `RegistryError` in `contracts/registry/src/types.rs`.
 | 15 | `LargePriceJumpNeedsConfirmation` | The scheduled price is `MAX_PRICE_JUMP` times the current one or more. | Fix the typo, or pass `confirm_large_change = true` if it is intended. |
 | 16 | `MissingReasonCode` | `set_provider_status` was called with `reason_code` 0. | Pass a non-zero reason code from the trust model. |
 | 17 | `ValueTooLong` | A string value exceeded the maximum allowed length (`MAX_NAME_LEN` or `MAX_LABEL_LEN`). | Shorten the provider name or service label. |
+| 18 | `InvalidDepositAmount` | The registration deposit amount is negative. | Pass zero or a positive amount. |
+| 19 | `TokenTransferFailed` | The token refused a registration deposit transfer. | Nothing moved; retry once the freeze is lifted. |
+| 20 | `TokenAmountMismatch` | The token moved a different amount than requested. | Use a standard token such as USDC; the call reverted. |
+| 21 | `InvalidOperator` | The delegated operator is the provider itself. | Delegate a different address. |
+| 90 | `UnknownCategory` | The service category is not in the registry catalogue. | Add the category with `add_category` first. |
+| 91 | `CategoryDeprecated` | The service category is no longer active. | Pick an active category. |
+| 92 | `CategoryExists` | The service category code is already in use. | Use a new code. |
 
 ## voucher
 
@@ -87,7 +94,15 @@ Source: `VoucherError` in `contracts/voucher/src/types.rs`.
 | 34 | `TokenAmountMismatch` | The token moved a different amount than requested (fees or hooks). | Use a standard token such as USDC; the whole call reverted. |
 | 35 | `InvalidResponseCode` | The clinic submitted a dispute response with code 0. | Submit a non-zero response code. |
 | 36 | `DisputeAlreadyResponded` | The clinic already submitted a response to this dispute. | Read the existing response; submitting another is not allowed. |
+| 37 | `InvalidMaxAmount` | The configured maximum voucher amount is not positive. | Pass a positive amount. |
+| 38 | `AmountExceedsMax` | The voucher amount exceeds the configured maximum. | Fund a smaller amount. |
+| 39 | `MaxAmountNoticeTooShort` | A maximum amount change is scheduled too soon. | Schedule it at least 24 hours ahead. |
+| 40 | `NoPendingMaxAmount` | There is no scheduled maximum amount change to activate. | Call `schedule_max_amount` first. |
+| 41 | `MaxAmountChangeNotReady` | The scheduled maximum amount change is not ready yet. | Wait until `effective_at`. |
 | 42 | `PriceChanged` | The registry price changed between the quote and this call. | Re-quote and sign again; nothing was escrowed. |
+| 43 | `AmountAboveMaxPrice` | The amount is more than 20% above the listed service price. | Fund at or below the documented overpayment limit. |
+| 44 | `SelfFunded` | A clinic tried to fund its own voucher. | Use a different funder address. |
+| 45 | `TransfersDisabled` | Beneficiary transfers are disabled by the admin. | Ask the admin to call `set_transfer_enabled`. |
 
 ## receipt
 
@@ -152,4 +167,5 @@ Source: `SponsorError` in `contracts/sponsor/src/types.rs`.
 | 23 | `ServiceUnavailable` | The clinic has paused this service. | Wait until the service is available again. |
 | 24 | `MatchTooSmall` | The match works out to nothing. | Raise the ratio, or match a larger voucher. |
 | 25 | `MathOverflow` | A counter would exceed what the token can represent. | Use smaller amounts; report it. |
-| 26 | `NoPendingAdmin` | `accept_admin` was called with no nomination waiting. | Have the current admin call `propose_admin` first. |
+| 26 | `CapExceeded` | The match would exceed the sponsor's per-provider cap. | Lower the amount, raise the cap, or pick another clinic. |
+| 27 | `NoPendingAdmin` | `accept_admin` was called with no nomination waiting. | Have the current admin call `propose_admin` first. |

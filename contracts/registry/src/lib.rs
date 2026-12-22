@@ -27,8 +27,14 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, String, V
 
 pub use events::{
     AdminChanged, AdminProposed, AttesterAdded, AttesterRemoved, CapacityChanged, Initialized,
-    ProviderRegistered, ProviderStatusChanged, ServiceAvailabilityChanged, ServicePriceScheduled,
-    ServiceRemoved, ServiceUpserted, VerifierAdded, VerifierRemoved,
+    OperatorDelegated, OperatorRevoked, ProviderCategoryChanged, ProviderRegistered,
+    ProviderStatusChanged, ProviderUpdated, ServiceAvailabilityChanged, ServicePriceScheduled,
+    ServiceRemoved, ServiceUpserted, Upgraded, VerificationEvidenceSet, VerifierAdded,
+    VerifierRemoved,
+};
+pub use types::{
+    CategoryKey, DataKey, Provider, ProviderCategory, ProviderStatus, RegistrationDepositConfig,
+    RegistryError, ServiceItem,
 };
 
 use storage::{
@@ -326,6 +332,9 @@ impl Registry {
         reason_code: u32,
     ) -> Result<(), RegistryError> {
         Self::require_admin_or_verifier(&env, &caller)?;
+        if reason_code == 0 {
+            return Err(RegistryError::MissingReasonCode);
+        }
 
         let mut provider = read_provider(&env, &provider_addr)?;
         if !ProviderStatus::is_transition_allowed(provider.status, status) {
@@ -479,26 +488,6 @@ impl Registry {
     /// `PriceIncreaseNeedsNotice`: use `schedule_service_price`, so a funder
     /// never sees one price and finds another minutes later. A price already
     /// scheduled is left in place.
-       fn check_category(env: &Env, code: u32) -> Result<(), Error> {
-        let gate: bool = env
-            .storage()
-            .persistent()
-            .get(&DataKey::CategoryGate)
-            .unwrap_or(false);
-        if !gate {
-            return Ok(());
-        }
-        match env
-            .storage()
-            .persistent()
-            .get::<DataKey, Category>(&DataKey::Category(code))
-        {
-            None => Err(Error::UnknownCategory),
-            Some(c) if !c.active => Err(Error::CategoryDeprecated),
-            Some(_) => Ok(()),
-        }
-    }
-   
     pub fn upsert_service(
         env: Env,
         provider_addr: Address,
@@ -755,6 +744,104 @@ impl Registry {
         Ok(())
     }
 
+    /// Adds an active service category. Admin only.
+    pub fn add_category(
+        env: Env,
+        admin: Address,
+        code: u32,
+        label: String,
+    ) -> Result<(), RegistryError> {
+        Self::require_admin(&env, &admin)?;
+        if label.is_empty() {
+            return Err(RegistryError::EmptyName);
+        }
+        let key = CategoryKey::Item(code);
+        if env.storage().instance().has(&key) {
+            return Err(RegistryError::CategoryExists);
+        }
+        env.storage().instance().set(
+            &key,
+            &Category {
+                code,
+                label,
+                active: true,
+            },
+        );
+        extend_instance(&env);
+        Ok(())
+    }
+
+    /// Marks a category inactive, so new services can no longer use it. Admin only.
+    pub fn deprecate_category(env: Env, admin: Address, code: u32) -> Result<(), RegistryError> {
+        Self::require_admin(&env, &admin)?;
+        let key = CategoryKey::Item(code);
+        let mut cat: Category = env
+            .storage()
+            .instance()
+            .get(&key)
+            .ok_or(RegistryError::UnknownCategory)?;
+        cat.active = false;
+        env.storage().instance().set(&key, &cat);
+        extend_instance(&env);
+        Ok(())
+    }
+
+    /// Turns category enforcement on or off. Off by default. Admin only.
+    pub fn set_category_gate(env: Env, admin: Address, enabled: bool) -> Result<(), RegistryError> {
+        Self::require_admin(&env, &admin)?;
+        env.storage().instance().set(&CategoryKey::Gate, &enabled);
+        extend_instance(&env);
+        Ok(())
+    }
+
+    /// The metadata for a service category, if it was added.
+    pub fn get_category(env: Env, code: u32) -> Option<Category> {
+        env.storage().instance().get(&CategoryKey::Item(code))
+    }
+
+    /// Whether the category exists and is active.
+    pub fn is_category_active(env: Env, code: u32) -> bool {
+        Self::get_category(env, code).is_some_and(|c| c.active)
+    }
+
+    /// Delegates a secondary address that may claim and attest vouchers on
+    /// this provider's behalf. Callable by the provider owner only.
+    pub fn delegate_operator(
+        env: Env,
+        provider: Address,
+        operator: Address,
+    ) -> Result<(), RegistryError> {
+        provider.require_auth();
+        read_provider(&env, &provider)?;
+        if operator == provider {
+            return Err(RegistryError::InvalidOperator);
+        }
+        storage::write_operator(&env, &provider, &operator);
+        extend_instance(&env);
+        OperatorDelegated { provider, operator }.publish(&env);
+        Ok(())
+    }
+
+    /// Alias for `delegate_operator`, matching the delegation terminology.
+    pub fn set_operator(
+        env: Env,
+        provider: Address,
+        operator: Address,
+    ) -> Result<(), RegistryError> {
+        Self::delegate_operator(env, provider, operator)
+    }
+
+    /// Revokes the provider's delegated operator. Callable by the provider
+    /// owner only.
+    pub fn revoke_operator(env: Env, provider: Address) -> Result<(), RegistryError> {
+        provider.require_auth();
+        read_provider(&env, &provider)?;
+        storage::remove_operator(&env, &provider);
+        extend_instance(&env);
+        OperatorRevoked { provider }.publish(&env);
+        Ok(())
+    }
+
     /// Grants verifier rights. Admin only.
     pub fn add_verifier(env: Env, admin: Address, verifier: Address) -> Result<(), RegistryError> {
         Self::require_admin(&env, &admin)?;
@@ -952,6 +1039,16 @@ impl Registry {
         read_verifier(&env, &addr)
     }
 
+    /// The operator a provider delegated, if any.
+    pub fn get_operator(env: Env, provider: Address) -> Option<Address> {
+        storage::read_operator(&env, &provider)
+    }
+
+    /// Whether `operator` is the address `provider` delegated.
+    pub fn is_operator(env: Env, provider: Address, operator: Address) -> bool {
+        storage::read_operator(&env, &provider) == Some(operator)
+    }
+
     /// Crate version this contract was built from, e.g. `"0.2.0"`.
     ///
     /// Lets integrators and the indexer tell deployments apart without
@@ -961,7 +1058,7 @@ impl Registry {
     }
 
     // ----- internal -----
-        fn check_category(env: &Env, code: u32) -> Result<(), RegistryError> {
+    fn check_category(env: &Env, code: u32) -> Result<(), RegistryError> {
         let gate: bool = env
             .storage()
             .instance()

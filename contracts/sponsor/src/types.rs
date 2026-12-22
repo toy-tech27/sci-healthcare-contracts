@@ -102,6 +102,22 @@ pub struct SponsorAccount {
     pub committed_per_provider: Vec<(Address, i128)>,
 }
 
+/// The sponsor dashboard view: budget, reach and active rules in one read.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SponsorDashboard {
+    /// Cumulative amount this sponsor has committed to matches.
+    pub total_matched: i128,
+    /// Budget the sponsor can still match with or withdraw.
+    pub remaining_budget: i128,
+    /// Number of distinct beneficiary references this sponsor has reached.
+    pub beneficiaries_reached: u32,
+    /// The rules the sponsor set; an empty ratio means none are set yet.
+    pub active_rules: Rules,
+    /// Service category restrictions, empty when any category qualifies.
+    pub eligible_categories: Vec<u32>,
+}
+
 /// The desk's totals across every sponsor.
 ///
 /// Kept next to the per-sponsor accounts so the solvency view does not have
@@ -151,6 +167,12 @@ pub enum DataKey {
     OriginalOf(u64),
     /// Totals across every sponsor.
     Totals,
+    /// Cumulative amount a sponsor has committed to matches.
+    TotalMatched(Address),
+    /// Unique beneficiary references a sponsor has matched.
+    Beneficiaries(Address),
+    /// Service category codes a sponsor restricts matches to.
+    EligibleCategories(Address),
 }
 
 #[contracterror]
