@@ -52,10 +52,11 @@ use soroban_sdk::{contract, contractimpl, token, Address, Bytes, BytesN, Env, St
 
 #[allow(unused_imports)]
 pub use events::{
-    AdminChanged, AdminProposed, AttestationCapChanged, DisputeResolved, DisputeResponded,
-    DisputeWindowBoundsChanged, EscrowCapChanged, Initialized, PresenceThresholdChanged,
-    VoucherAmountReduced, VoucherAttested, VoucherClaimed, VoucherCreated, VoucherDeclined,
-    VoucherDisputed, VoucherReassigned, VoucherRedirected, VoucherRefunded, VoucherSettled,
+    AdminChanged, AdminProposed, AttestationCapChanged, ClaimReleased, DisputeResolved,
+    DisputeResponded, DisputeWindowBoundsChanged, EscrowCapChanged, Initialized,
+    PresenceThresholdChanged, TransferGateChanged, VoucherAmountReduced, VoucherAttested,
+    VoucherClaimed, VoucherCreated, VoucherDeclined, VoucherDisputed, VoucherReassigned,
+    VoucherRedirected, VoucherRefunded, VoucherSettled, VoucherTransferred,
 };
 pub use interfaces::{ReceiptClient, RegistryClient};
 pub use types::{Config, DataKey, Exposure, Voucher, VoucherError, VoucherOptions, VoucherStatus};
@@ -64,9 +65,10 @@ use storage::{
     bump_next_id, decrease_open_escrow, extend_instance, has_config, increase_open_escrow,
     peek_next_id, read_attestation_cap, read_attestations, read_config, read_dispute_window_bounds,
     read_escrow_cap, read_exposure, read_open_escrow, read_options, read_pending_max_amount,
-    read_voucher, write_attestation_cap, write_attestations, write_config,
-    write_dispute_window_bounds, write_escrow_cap, write_exposure, write_options,
-    write_pending_max_amount, write_voucher,
+    read_presence_threshold, read_transfer_enabled, read_voucher, read_voucher_without_extend,
+    write_attestation_cap, write_attestations, write_config, write_dispute_window_bounds,
+    write_escrow_cap, write_exposure, write_options, write_pending_max_amount,
+    write_presence_threshold, write_transfer_enabled, write_voucher,
 };
 
 const BPS_DENOMINATOR: i128 = 10_000;
@@ -359,6 +361,31 @@ impl VoucherEscrow {
         Ok(())
     }
 
+    /// Transfers a funded voucher to a different beneficiary reference.
+    ///
+    /// Admin opt-in: the desk-level transfer gate is off until the admin
+    /// calls `set_transfer_enabled`. Only the funder may move the voucher,
+    /// and only while it is still `Funded` and unexpired. Nothing else about
+    /// the voucher changes: provider, service, amount and escrow stay put.
+    pub fn transfer_voucher(
+        env: Env,
+        funder: Address,
+        voucher_id: u64,
+        new_beneficiary_ref: BytesN<32>,
+    ) -> Result<(), VoucherError> {
+        Self::transfer_ref(&env, funder, voucher_id, new_beneficiary_ref)
+    }
+
+    /// Alias for `transfer_voucher` using the beneficiary terminology.
+    pub fn transfer_beneficiary(
+        env: Env,
+        funder: Address,
+        voucher_id: u64,
+        new_beneficiary_ref: BytesN<32>,
+    ) -> Result<(), VoucherError> {
+        Self::transfer_ref(&env, funder, voucher_id, new_beneficiary_ref)
+    }
+
     /// Gives back an overpayment without giving up the voucher.
     ///
     /// A funder who paid more than the listed price can bring the
@@ -480,6 +507,29 @@ impl VoucherEscrow {
         Self::claim_voucher(&env, provider, voucher_id, Some(secret))
     }
 
+    /// Releases a claim when the patient did not attend. The voucher goes
+    /// back to `Funded` so it can be claimed again or refunded normally.
+    pub fn release_claim(env: Env, provider: Address, voucher_id: u64) -> Result<(), VoucherError> {
+        provider.require_auth();
+        let config = read_config(&env)?;
+        let mut voucher = read_voucher(&env, voucher_id)?;
+        if !Self::is_provider_caller(&env, &config, &voucher.provider, &provider) {
+            return Err(VoucherError::NotAuthorized);
+        }
+        if voucher.status != VoucherStatus::Claimed {
+            return Err(VoucherError::InvalidStatus);
+        }
+        voucher.status = VoucherStatus::Funded;
+        voucher.claimed_at = 0;
+        write_voucher(&env, &mut voucher);
+        ClaimReleased {
+            provider: voucher.provider.clone(),
+            voucher_id,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
     /// Declines a funded voucher the clinic cannot provide and returns the
     /// full amount to the funder.
     pub fn decline(
@@ -490,19 +540,19 @@ impl VoucherEscrow {
     ) -> Result<(), VoucherError> {
         provider.require_auth();
 
+        let config = read_config(&env)?;
         let mut voucher = read_voucher(&env, voucher_id)?;
-        if voucher.provider != provider {
+        if !Self::is_provider_caller(&env, &config, &voucher.provider, &provider) {
             return Err(VoucherError::NotAuthorized);
         }
         if voucher.status != VoucherStatus::Funded {
             return Err(VoucherError::InvalidStatus);
         }
 
-        let config = read_config(&env)?;
         Self::pay_back(&env, &config, &mut voucher)?;
 
         VoucherDeclined {
-            provider,
+            provider: voucher.provider.clone(),
             voucher_id,
             reason_code,
             service_code: voucher.service_code,
@@ -524,15 +574,18 @@ impl VoucherEscrow {
         attester.require_auth();
 
         let config = read_config(&env)?;
-        let registry = RegistryClient::new(&env, &config.registry);
-        if !registry.is_attester(&attester) {
-            return Err(VoucherError::NotAuthorized);
-        }
-
         let mut voucher = read_voucher(&env, voucher_id)?;
         // A provider cannot sign off on its own payment even if it somehow
         // holds an attester role.
         if attester == voucher.provider {
+            return Err(VoucherError::NotAuthorized);
+        }
+        let registry = RegistryClient::new(&env, &config.registry);
+        // Either an independent attester or the provider's delegated operator
+        // may confirm delivery for this voucher.
+        if !registry.is_attester(&attester)
+            && !registry.is_operator(&voucher.provider, &attester)
+        {
             return Err(VoucherError::NotAuthorized);
         }
         if voucher.status != VoucherStatus::Claimed {
@@ -624,8 +677,9 @@ impl VoucherEscrow {
     ) -> Result<(), VoucherError> {
         provider.require_auth();
 
+        let config = read_config(&env)?;
         let mut voucher = read_voucher(&env, voucher_id)?;
-        if voucher.provider != provider {
+        if !Self::is_provider_caller(&env, &config, &voucher.provider, &provider) {
             return Err(VoucherError::NotAuthorized);
         }
         if voucher.status != VoucherStatus::Disputed {
@@ -642,7 +696,7 @@ impl VoucherEscrow {
         write_voucher(&env, &mut voucher);
 
         DisputeResponded {
-            provider,
+            provider: voucher.provider.clone(),
             voucher_id,
             response_code,
         }
@@ -883,6 +937,41 @@ impl VoucherEscrow {
         Ok(())
     }
 
+    /// Sets the value above which a voucher must carry a presence commitment.
+    ///
+    /// `threshold` must not be negative (`InvalidPresenceThreshold`), and `0`
+    /// disables the protocol-level requirement. Vouchers already funded are
+    /// unaffected; the check applies when a voucher is created.
+    pub fn set_presence_threshold(
+        env: Env,
+        admin: Address,
+        threshold: i128,
+    ) -> Result<(), VoucherError> {
+        let config = read_config(&env)?;
+        common::require_admin(&config.admin, &admin)?;
+        if threshold < 0 {
+            return Err(VoucherError::InvalidPresenceThreshold);
+        }
+
+        write_presence_threshold(&env, threshold);
+        extend_instance(&env);
+        PresenceThresholdChanged { admin, threshold }.publish(&env);
+        Ok(())
+    }
+
+    /// Turns admin opt-in beneficiary transfers on or off. Off by default.
+    pub fn set_transfer_enabled(
+        env: Env,
+        admin: Address,
+        enabled: bool,
+    ) -> Result<(), VoucherError> {
+        let config = read_config(&env)?;
+        common::require_admin(&config.admin, &admin)?;
+        write_transfer_enabled(&env, enabled);
+        TransferGateChanged { admin, enabled }.publish(&env);
+        Ok(())
+    }
+
     /// Schedules a new maximum voucher amount at least 24 hours in advance.
     ///
     /// Replacing a pending change restarts the notice period. The active cap
@@ -953,6 +1042,11 @@ impl VoucherEscrow {
     /// means the protocol imposes no requirement.
     pub fn get_presence_threshold(env: Env) -> i128 {
         read_presence_threshold(&env)
+    }
+
+    /// Whether beneficiary transfers are enabled; disabled until admin opts in.
+    pub fn get_transfer_enabled(env: Env) -> bool {
+        read_transfer_enabled(&env)
     }
 
     /// The clinic's open vouchers: how many, and how much they escrow.
@@ -1278,8 +1372,9 @@ impl VoucherEscrow {
     ) -> Result<(), VoucherError> {
         provider.require_auth();
 
+        let config = read_config(env)?;
         let mut voucher = read_voucher(env, voucher_id)?;
-        if voucher.provider != provider {
+        if !Self::is_provider_caller(env, &config, &voucher.provider, &provider) {
             return Err(VoucherError::NotAuthorized);
         }
         if voucher.status != VoucherStatus::Funded {
@@ -1298,8 +1393,7 @@ impl VoucherEscrow {
             }
         }
 
-        let config = read_config(env)?;
-        if !RegistryClient::new(env, &config.registry).is_active_provider(&provider) {
+        if !RegistryClient::new(env, &config.registry).is_active_provider(&voucher.provider) {
             return Err(VoucherError::ProviderNotActive);
         }
 
@@ -1313,11 +1407,59 @@ impl VoucherEscrow {
         write_voucher(env, &mut voucher);
 
         VoucherClaimed {
-            provider,
+            provider: voucher.provider.clone(),
             voucher_id,
             claimed_at: now,
             service_code: voucher.service_code,
             amount: voucher.amount,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    /// The provider itself or its delegated operator may act for the clinic.
+    fn is_provider_caller(
+        env: &Env,
+        config: &Config,
+        provider: &Address,
+        caller: &Address,
+    ) -> bool {
+        if caller == provider {
+            return true;
+        }
+        RegistryClient::new(env, &config.registry).is_operator(provider, caller)
+    }
+
+    /// Shared body of `transfer_voucher` and its alias.
+    fn transfer_ref(
+        env: &Env,
+        funder: Address,
+        voucher_id: u64,
+        new_beneficiary_ref: BytesN<32>,
+    ) -> Result<(), VoucherError> {
+        funder.require_auth();
+        read_config(env)?;
+        if !read_transfer_enabled(env) {
+            return Err(VoucherError::TransfersDisabled);
+        }
+        let mut voucher = read_voucher(env, voucher_id)?;
+        if voucher.funder != funder {
+            return Err(VoucherError::NotAuthorized);
+        }
+        if voucher.status != VoucherStatus::Funded {
+            return Err(VoucherError::InvalidStatus);
+        }
+        if env.ledger().timestamp() >= voucher.expires_at {
+            return Err(VoucherError::VoucherExpired);
+        }
+        let old_ref = voucher.beneficiary_ref.clone();
+        voucher.beneficiary_ref = new_beneficiary_ref.clone();
+        write_voucher(env, &mut voucher);
+        VoucherTransferred {
+            funder,
+            voucher_id,
+            old_ref,
+            new_ref: new_beneficiary_ref,
         }
         .publish(env);
         Ok(())

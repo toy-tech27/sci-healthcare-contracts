@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- **sponsor:** `get_sponsor_dashboard(sponsor)` (alias `sponsor_dashboard`) returns a `SponsorDashboard` with cumulative matched total, remaining budget, unique beneficiaries reached, active rules and eligible categories. Closes #439.
+- **voucher:** admin opt-in beneficiary transfers: `set_transfer_enabled(admin, enabled)` gates `transfer_voucher(funder, voucher_id, new_beneficiary_ref)` (alias `transfer_beneficiary`), which moves a still-`Funded`, unexpired voucher to a new beneficiary reference; disabled by default with `TransfersDisabled` (#45). Emits `voucher_transferred` and `transfer_gate_changed`. Closes #444.
+- **registry / voucher:** delegated operators: a provider can delegate one secondary address with `delegate_operator(provider, operator)` / `set_operator`, readable via `get_operator` and `is_operator` and revocable with `revoke_operator`; the operator may claim, release a claim, decline, respond to a dispute and attest on the provider's behalf. Emits `operator_delegated` and `operator_revoked`. Closes #451.
+- **sponsor / registry:** sponsor conditional matching by service category: `set_eligible_categories(sponsor, categories)` / `get_eligible_categories`, checked against the registry's active category catalogue (`is_category_active`) during `match_voucher`. Emits `categories_set`. Closes #455.
 - registry: add admin-managed service category catalogue (`add_category`, `deprecate_category`, `set_category_gate`); `upsert_service` can require an active category for new services behind a gate that is off by default (#31)
 ### Added
 - **voucher:** `reassign(funder, voucher_id, new_ref)` corrects the beneficiary reference on a voucher that is still `Funded`, so a funder who entered the wrong patient reference no longer waits for expiry or cancels and re-funds. Only the funder can call it, and it is refused with `InvalidStatus` once the clinic has claimed the voucher. Provider, amount, expiry and escrow are unchanged. It emits `voucher_reassigned` with the old and new references, both opaque. The indexer must handle the new event. Closes #39.
